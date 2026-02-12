@@ -1,0 +1,54 @@
+{"question":"What framework exposes the RAG backend endpoints?","expected_source":"architecture.md","expected_answer":"FastAPI exposes health, ingestion, query, and evaluation endpoints."}
+{"question":"What endpoints does the platform expose?","expected_source":"architecture.md","expected_answer":"The platform exposes health, ingestion, query, and evaluation endpoints."}
+{"question":"What input formats are supported for documents?","expected_source":"architecture.md","expected_answer":"Documents are loaded from Markdown, text, or PDF-friendly inputs."}
+{"question":"How are chunks identified?","expected_source":"architecture.md","expected_answer":"Chunks receive source metadata and stable chunk identifiers."}
+{"question":"Why use deterministic embeddings locally?","expected_source":"architecture.md","expected_answer":"Deterministic embeddings let tests run without API keys."}
+{"question":"What production embedding provider can be enabled?","expected_source":"architecture.md","expected_answer":"Production mode can switch to OpenAI embeddings."}
+{"question":"What database extension stores vectors in production mode?","expected_source":"architecture.md","expected_answer":"Postgres with the pgvector extension stores vectors in production mode."}
+{"question":"What does every answer include?","expected_source":"architecture.md","expected_answer":"Every answer includes citations."}
+{"question":"How does the answer generator stay grounded?","expected_source":"architecture.md","expected_answer":"The answer generator writes from retrieved chunks and lists sources."}
+{"question":"What kind of application is the platform?","expected_source":"architecture.md","expected_answer":"The platform is a FastAPI backend for document question answering."}
+{"question":"What does hybrid search combine?","expected_source":"retrieval.md","expected_answer":"Hybrid search combines vector similarity with lexical matching."}
+{"question":"When does vector search help?","expected_source":"retrieval.md","expected_answer":"Vector search helps when a question uses different wording from the document."}
+{"question":"Why keep lexical scoring?","expected_source":"retrieval.md","expected_answer":"Lexical scoring protects exact terms such as product names, acronyms, and dates."}
+{"question":"What happens after hybrid search?","expected_source":"retrieval.md","expected_answer":"The platform reranks retrieved chunks after the hybrid search step."}
+{"question":"How does reranking improve weak document queries?","expected_source":"retrieval.md","expected_answer":"Reranking rewards token overlap, source hints, and the original hybrid score."}
+{"question":"Which LlamaIndex store is used for pgvector?","expected_source":"retrieval.md","expected_answer":"The pgvector integration uses LlamaIndex PGVectorStore."}
+{"question":"What option is enabled on PGVectorStore?","expected_source":"retrieval.md","expected_answer":"PGVectorStore is configured with hybrid_search enabled."}
+{"question":"What text search configuration is used?","expected_source":"retrieval.md","expected_answer":"The integration uses English text search configuration."}
+{"question":"What index type is planned for cosine distance?","expected_source":"retrieval.md","expected_answer":"HNSW indexes are used for cosine distance."}
+{"question":"Why does the in-memory store exist?","expected_source":"retrieval.md","expected_answer":"The in-memory hybrid store mirrors retrieval without requiring Postgres."}
+{"question":"How many question answer pairs are in the evaluation harness?","expected_source":"evals.md","expected_answer":"The evaluation harness uses more than fifty question and answer pairs."}
+{"question":"What does each evaluation case record?","expected_source":"evals.md","expected_answer":"Each case records a question, expected source document, and reference answer."}
+{"question":"How is retrieval quality scored offline?","expected_source":"evals.md","expected_answer":"Retrieval quality checks whether the expected source appears in returned citations."}
+{"question":"How is answer accuracy scored offline?","expected_source":"evals.md","expected_answer":"Answer accuracy uses a deterministic token-overlap proxy."}
+{"question":"What optional evaluation library is supported?","expected_source":"evals.md","expected_answer":"Ragas can be used when optional dependencies and credentials are available."}
+{"question":"Name a Ragas metric supported by the evaluation plan.","expected_source":"evals.md","expected_answer":"Supported Ragas metrics include faithfulness, answer correctness, context precision, and context recall."}
+{"question":"What report formats are written?","expected_source":"evals.md","expected_answer":"Reports are written as JSON and CSV."}
+{"question":"Why write reports to files?","expected_source":"evals.md","expected_answer":"Reports can be inspected in code review or uploaded to observability tools."}
+{"question":"What does context precision evaluate?","expected_source":"evals.md","expected_answer":"Context precision evaluates the quality of retrieved context ranking."}
+{"question":"What does context recall evaluate?","expected_source":"evals.md","expected_answer":"Context recall evaluates whether relevant context was retrieved."}
+{"question":"What trace event data is recorded for questions?","expected_source":"observability.md","expected_answer":"The service records trace events for the question and generated answer."}
+{"question":"What retrieval details are traced?","expected_source":"observability.md","expected_answer":"Retrieved chunks, reranked context, and evaluation scores are traced."}
+{"question":"Why are traces useful?","expected_source":"observability.md","expected_answer":"Traces make hallucinations and retrieval failures easier to debug."}
+{"question":"How can an answer be connected back to evidence?","expected_source":"observability.md","expected_answer":"Each answer is connected back to the source chunks that produced it."}
+{"question":"Is Langfuse required for local testing?","expected_source":"observability.md","expected_answer":"Langfuse is optional and local tracing works without credentials."}
+{"question":"What happens without Langfuse credentials?","expected_source":"observability.md","expected_answer":"The tracing layer runs as a no-op recorder and returns local trace events."}
+{"question":"What identifiers appear in trace payloads?","expected_source":"observability.md","expected_answer":"Trace payloads include chunk identifiers and source paths."}
+{"question":"What score types appear in trace payloads?","expected_source":"observability.md","expected_answer":"Trace payloads include vector, lexical, hybrid, and rerank scores."}
+{"question":"What failures are easier to debug with tracing?","expected_source":"observability.md","expected_answer":"Hallucinations and retrieval failures are easier to debug with tracing."}
+{"question":"What can trace events be used for during evaluation?","expected_source":"observability.md","expected_answer":"Trace events can connect evaluation scores to retrieved chunks and generated answers."}
+{"question":"What is the baseline workflow?","expected_source":"operations.md","expected_answer":"The baseline workflow is offline-first."}
+{"question":"What can developers do without Docker?","expected_source":"operations.md","expected_answer":"Developers can install the package, ingest sample documents, run FastAPI, and execute pytest without Docker."}
+{"question":"What does Docker Compose start?","expected_source":"operations.md","expected_answer":"Docker Compose starts a pgvector-enabled Postgres service."}
+{"question":"Which local port is used for Postgres?","expected_source":"operations.md","expected_answer":"The Postgres service uses port 5433 locally."}
+{"question":"Why use port 5433?","expected_source":"operations.md","expected_answer":"Port 5433 avoids collisions with existing databases."}
+{"question":"Which environment variables are documented?","expected_source":"operations.md","expected_answer":"The README documents OpenAI, Langfuse, Ragas, and Postgres environment variables."}
+{"question":"Why is the project API-first?","expected_source":"operations.md","expected_answer":"The resume claim focuses on backend retrieval, evaluation, and debugging systems."}
+{"question":"Does the first version require a dashboard?","expected_source":"operations.md","expected_answer":"The project is API-first instead of dashboard-first."}
+{"question":"What command family runs tests?","expected_source":"operations.md","expected_answer":"Pytest runs the offline test suite."}
+{"question":"What service supports integration testing?","expected_source":"operations.md","expected_answer":"A pgvector-enabled Postgres service supports integration testing."}
+{"question":"Which component stores embeddings in local mode?","expected_source":"retrieval.md","expected_answer":"The in-memory hybrid store stores embeddings in local mode."}
+{"question":"Which component improves retrieved context ordering?","expected_source":"retrieval.md","expected_answer":"The reranker improves retrieved context ordering."}
+{"question":"Which component writes JSON and CSV outputs?","expected_source":"evals.md","expected_answer":"The evaluation harness writes JSON and CSV outputs."}
+{"question":"Which component records prompts and retrieved chunks?","expected_source":"observability.md","expected_answer":"The tracing layer records prompts and retrieved chunks."}
