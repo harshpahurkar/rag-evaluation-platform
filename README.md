@@ -1,282 +1,228 @@
-# RAG Evaluation Platform
+<h1 align="center">RAG Evaluation Platform</h1>
 
-Offline-first RAG backend that ingests documents, chunks them, retrieves context with hybrid search, returns sourced answers, and evaluates retrieval and answer quality over a seeded QA suite.
+<p align="center">
+  <em>Retrieval-Augmented Generation backend with hybrid BM25+pgvector search, token-overlap reranking, a 54-case eval harness, and Langfuse tracing — built to prove that RAG quality is measurable, not just vibes.</em>
+</p>
 
-The project is intentionally backend-first. It proves the resume claims through runnable APIs, deterministic tests, eval reports, and optional production integrations for pgvector, Ragas, Langfuse, and OpenAI.
+<p align="center">
+  <img src="https://img.shields.io/badge/python-3.11%2B-blue?logo=python&logoColor=white&style=flat-square" alt="Python 3.11+" />
+  <img src="https://img.shields.io/badge/FastAPI-async%20API-009688?logo=fastapi&logoColor=white&style=flat-square" alt="FastAPI" />
+  <img src="https://img.shields.io/badge/pgvector-hybrid%20search-336791?logo=postgresql&logoColor=white&style=flat-square" alt="pgvector" />
+  <img src="https://img.shields.io/badge/Langfuse-tracing-E84142?style=flat-square" alt="Langfuse" />
+  <img src="https://img.shields.io/badge/eval%20harness-54%20QA%20cases-brightgreen?style=flat-square" alt="54 QA cases" />
+  <img src="https://img.shields.io/badge/offline--first-no%20API%20keys%20needed-brightgreen?style=flat-square" alt="Offline-first" />
+  <img src="https://img.shields.io/github/license/harshpahurkar/rag-evaluation-platform?style=flat-square" alt="License" />
+</p>
 
-## Architecture
+---
 
-```text
-Documents -> Loader -> Chunker -> Embeddings -> Hybrid Store -> Reranker / Cross-Encoder -> Answer Generator
-                                                          |                         |             |
-                                                          v                         v             v
-                                                  Retrieval Scores          Trace Events     Citations
-                                                                                    |
-                                                                                    v
-                                                                            Eval Reports
-```
+**RAG Evaluation Platform** is an offline-first FastAPI service that ingests documents, chunks them with boundary-aware splitting, stores embeddings in a hybrid in-memory store (or pgvector in production), retrieves context with hybrid BM25 + vector search, reranks results by token overlap, generates sourced answers, and evaluates retrieval and answer quality against a 54-case QA dataset. The whole stack runs **without any API keys** — swap in `OPENAI_API_KEY` and a Postgres connection string to run against production-grade backends.
 
-Default mode uses deterministic local embeddings and an in-memory hybrid store. Docker mode switches to a real Postgres/pgvector backend while keeping deterministic embeddings, so the storage and retrieval path is verifiable without API keys. A LlamaIndex `PGVectorStore` adapter is also available with `RAG_PGVECTOR_DRIVER=llamaindex` for teams that want to run the same project inside a LlamaIndex stack.
+The motivating question: *when your RAG bot gives a wrong answer, which chunk won the retrieval race and why?* This platform makes that visible — per-query score tables, Langfuse traces, and a QA eval harness that catches regressions before users do.
+
+## Key Features
+
+- **Hand-rolled BM25** — no library, fully inspectable lexical scorer with TF-IDF weighting
+- **Hybrid retrieval** — `0.45 × lexical + 0.55 × vector` fusion with configurable weights
+- **Token-overlap reranker** — `0.70 × hybrid_score + 0.30 × query_term_overlap` for final ranking
+- **pgvector backends** — native SQL driver (HNSW cosine index + GIN tsvector) or LlamaIndex `PGVectorStore` adapter
+- **54-case eval harness** — `context_precision_proxy` and `answer_accuracy_proxy` with optional Ragas LLM-judge metrics
+- **Langfuse tracing** — every query emits `retrieval.hybrid`, `retrieval.reranked`, and `generation.completed` spans
+- **Path traversal guard** — `_resolve_allowed_path()` raises `PermissionError` for any path outside the allowed root
+- **React workbench** (ContextCheck Lab) — score tables, citation drawer, trace inspector, eval metric cards
 
 ## Quickstart
 
-```powershell
-cd C:\Users\Harsh\Desktop\Projects\rag-evaluation-platform
-$env:TEMP="$PWD\.tmp"; $env:TMP=$env:TEMP; $env:PIP_CACHE_DIR="$PWD\.pip-cache"
-New-Item -ItemType Directory -Force -Path $env:TEMP,$env:PIP_CACHE_DIR | Out-Null
-python -m pip install -e ".[dev]"
-python -m pytest
+```bash
+pip install -e ".[dev]"
+python -m pytest                    # all tests pass offline — no keys needed
+python -m rag_eval_platform         # → http://127.0.0.1:8001/docs
+```
+
+Ingest sample docs and run a query:
+
+```bash
+curl -s -X POST http://127.0.0.1:8001/documents/ingest-sample
+
+curl -s -X POST http://127.0.0.1:8001/query \
+  -H "Content-Type: application/json" \
+  -d '{"question":"How does hybrid search help weak document queries?","top_k":3}' \
+  | python -m json.tool
+```
+
+## UI — ContextCheck Lab
+
+```bash
+# Terminal 1 — backend
 python -m rag_eval_platform
+
+# Terminal 2 — frontend dev server
+cd frontend && npm install && npm run dev
+# → http://127.0.0.1:5173
 ```
 
-Open `http://127.0.0.1:8001/docs` for Swagger UI.
+**Demo flow:**
+1. Click **Add docs** → **Ingest sample docs** and confirm the chunk counter updates
+2. Ask `How does hybrid search help weak document queries?`
+3. Inspect the answer, citations, and the score table (vector / lexical / hybrid / rerank per chunk)
+4. Click **Run eval** to run the 54-case harness and see precision + accuracy cards
+5. Open **Inspect traces** to see the Langfuse-style event timeline for the last query
 
-## UI Demo: ContextCheck Lab
+Build the production UI (served by FastAPI at `/`):
 
-ContextCheck Lab is the browser workbench for proving RAG retrieval quality before trusting an answer. It is a separate React app under `frontend/`, and the FastAPI server serves the production build from `/` when `frontend/dist` exists.
-
-```powershell
-cd C:\Users\Harsh\Desktop\Projects\rag-evaluation-platform\frontend
-npm.cmd install
-npm.cmd run dev
+```bash
+cd frontend && npm run build
+python -m rag_eval_platform         # → http://127.0.0.1:8001
 ```
 
-In another terminal:
+## Architecture
 
-```powershell
-cd C:\Users\Harsh\Desktop\Projects\rag-evaluation-platform
-python -m rag_eval_platform
+```
+Documents
+    │
+    ▼
+Chunker  ─────────────────────────────────────────────────────────
+│  700-char chunks, 120-char overlap, boundary-aware rfind split  │
+│  SHA-1 stable chunk IDs (dedup on re-ingest)                    │
+│  _resolve_allowed_path() → PermissionError on path traversal    │
+└─────────────────────────────────────────────────────────────────
+    │
+    ▼
+Embeddings  (deterministic local / OpenAI-compatible)
+    │
+    ▼
+Hybrid Store ───────────────────────────────────────────────────
+│  InMemoryHybridStore (default, offline)                       │
+│  PgVectorSqlStore    (pgvector + SQL, Docker)                 │
+│  LlamaIndexPgVectorStore (pgvector + LlamaIndex adapter)      │
+└───────────────────────────────────────────────────────────────
+    │
+    ▼
+Hybrid Search:  0.45 × BM25 lexical  +  0.55 × vector cosine
+    │
+    ▼
+Token-Overlap Reranker:  0.70 × hybrid  +  0.30 × query term overlap
+    │
+    ▼
+Answer Generator  →  LLM answer  +  citations  +  trace events
+    │
+    ▼
+TraceRecorder  →  local events  +  optional Langfuse spans
 ```
 
-Open `http://127.0.0.1:5173`.
+## Eval Results
 
-Demo flow:
+Running `POST /eval/runs` against `data/eval_sets/sample_qa.jsonl` (54 QA cases):
 
-1. Click **Ingest sample docs** and confirm the indexed chunk count updates.
-2. Ask `How does hybrid search help weak document queries?`.
-3. Inspect the sourced answer, citations, vector/lexical/hybrid/rerank score table, and trace drawer.
-4. Click **Run QA eval** to run the 50+ seeded QA harness and review metric cards/report paths.
+| Metric | Description | Backend |
+|--------|-------------|---------|
+| `context_precision_proxy` | Expected source appears in top-k citations | Deterministic (offline) |
+| `answer_accuracy_proxy` | Token overlap between generated answer and reference | Deterministic (offline) |
+| Full Ragas metrics | LLM-judge faithfulness, answer relevance, context recall | Optional (`RAGAS_LIVE=1`) |
 
-Build the UI for the FastAPI static route:
+The offline proxies use Ragas-compatible metric names so results are comparable when you enable the full LLM-judge path.
 
-```powershell
-cd C:\Users\Harsh\Desktop\Projects\rag-evaluation-platform\frontend
-npm.cmd run build
-cd ..
-python -m rag_eval_platform
-```
-
-Then open `http://127.0.0.1:8001` for the product UI or `http://127.0.0.1:8001/docs` for Swagger.
-
-UI verification:
-
-```powershell
-cd C:\Users\Harsh\Desktop\Projects\rag-evaluation-platform\frontend
-npm.cmd run build
-npm.cmd run test:e2e
-```
-
-## API Examples
-
-`/query` and `/eval/runs` require explicit ingestion first. The API no longer silently loads sample docs for empty stores, so demos start with `/documents/ingest-sample` or `/documents/ingest`.
-
-Ingest sample docs:
-
-```powershell
-Invoke-RestMethod -Method Post http://127.0.0.1:8001/documents/ingest-sample
-```
-
-Ask a sourced question:
-
-```powershell
-Invoke-RestMethod -Method Post http://127.0.0.1:8001/query `
-  -ContentType "application/json" `
-  -Body '{"question":"How does hybrid search help weak document queries?","top_k":3}'
-```
-
-Run evaluation:
-
-```powershell
-Invoke-RestMethod -Method Post http://127.0.0.1:8001/eval/runs `
-  -ContentType "application/json" `
-  -Body '{"dataset_path":"data/eval_sets/sample_qa.jsonl","top_k":5}'
-```
-
-## Public Endpoints
+## API
 
 | Method | Path | Purpose |
-| --- | --- | --- |
-| `GET` | `/health` | Service health and indexed chunk count |
-| `POST` | `/documents/ingest` | Ingest local files/directories or inline texts |
-| `POST` | `/documents/ingest-sample` | Load bundled sample docs |
-| `POST` | `/query` | Return answer, citations, and trace events |
+|--------|------|---------|
+| `GET` | `/health` | Liveness + indexed chunk count |
+| `POST` | `/documents/ingest` | Ingest local files, directories, or inline texts |
+| `POST` | `/documents/ingest-sample` | Load the bundled 5-doc sample corpus |
+| `POST` | `/query` | Return answer, citations, per-chunk scores, and trace events |
 | `POST` | `/eval/runs` | Run the QA evaluation harness |
-| `GET` | `/eval/runs/{run_id}` | Fetch run details |
-| `GET` | `/eval/runs/{run_id}/report` | Fetch report paths and metrics |
+| `GET` | `/eval/runs/{run_id}` | Fetch run status and summary metrics |
+| `GET` | `/eval/runs/{run_id}/report` | Fetch report file paths and full per-case results |
+
+> **Note:** `/query` and `/eval/runs` return a `409` for empty stores. Ingest first via `/documents/ingest-sample` or `/documents/ingest`.
+
+## Configuration
+
+| Variable | Required | Default | Description |
+|----------|----------|---------|-------------|
+| `RAG_VECTOR_BACKEND` | No | `memory` | `memory` \| `pgvector` |
+| `PGVECTOR_URL` | If pgvector | — | `postgresql://user:pass@host:port/db` |
+| `RAG_PGVECTOR_DRIVER` | No | `sql` | `sql` \| `llamaindex` |
+| `PGVECTOR_EMBED_DIM` | No | `96` (local) / `1536` (OpenAI) | Must match your embedding model |
+| `OPENAI_API_KEY` | No | — | Enables OpenAI-compatible embeddings and answer generation |
+| `LANGFUSE_PUBLIC_KEY` | No | — | Forwards trace events to Langfuse |
+| `LANGFUSE_SECRET_KEY` | No | — | Required alongside `LANGFUSE_PUBLIC_KEY` |
+| `RAGAS_LIVE` | No | — | Set `1` to enable LLM-judge Ragas scoring |
 
 ## pgvector Path
 
-Start Postgres with pgvector:
-
-```powershell
-Copy-Item .env.example .env
-# Edit .env and set a local password before starting Postgres.
+```bash
+# 1. Start Postgres with pgvector
+cp .env.example .env          # set POSTGRES_PASSWORD in .env
 docker compose --env-file .env up -d postgres
-```
 
-Install the optional dependencies and run the deterministic pgvector test path:
+# 2. Install pgvector extras
+pip install -e ".[pgvector,dev]"
 
-```powershell
-python -m pip install -e ".[pgvector,dev]"
-$env:RAG_POSTGRES_DB="rag_platform"
-$env:RAG_POSTGRES_USER="rag"
-$env:RAG_POSTGRES_PASSWORD="<your-local-password>"
-$env:PGVECTOR_URL="postgresql://$($env:RAG_POSTGRES_USER):$($env:RAG_POSTGRES_PASSWORD)@localhost:5433/$($env:RAG_POSTGRES_DB)"
-$env:RAG_VECTOR_BACKEND="pgvector"
-$env:RAG_PGVECTOR_DRIVER="sql"
-$env:PGVECTOR_EMBED_DIM="96"
+# 3. Run integration tests
+PGVECTOR_URL=postgresql://rag:password@localhost:5433/rag_platform \
+RAG_VECTOR_BACKEND=pgvector \
+PGVECTOR_EMBED_DIM=96 \
 python -m pytest tests/test_pgvector_integration.py
 ```
 
-The default pgvector driver creates:
+The pgvector SQL driver creates:
 
-- `vector` extension if missing
-- chunk table with `vector(96)` embeddings
-- HNSW cosine index for vector search
-- generated English `tsvector` column plus GIN index for lexical search
-- a hybrid SQL rank combining vector similarity and full-text score
+- `vector` extension (if missing)
+- Chunk table with `vector(N)` embeddings
+- **HNSW cosine index** for ANN vector search
+- Generated English `tsvector` column + **GIN index** for full-text search
+- Hybrid SQL rank combining vector similarity and full-text score
 
-To use the optional LlamaIndex adapter instead:
+## Langfuse Tracing
 
-```powershell
-$env:RAG_PGVECTOR_DRIVER="llamaindex"
-$env:RAG_EMBEDDINGS="openai"
-$env:PGVECTOR_EMBED_DIM="1536"
-python -m pip install -e ".[pgvector,openai]"
+Without credentials, tracing stays active locally and never fails requests. With credentials, every query emits a Langfuse trace:
+
+```bash
+export LANGFUSE_PUBLIC_KEY=pk-lf-...
+export LANGFUSE_SECRET_KEY=sk-lf-...
+export LANGFUSE_HOST=https://cloud.langfuse.com
+pip install -e ".[observability]"
 ```
 
-That adapter configures LlamaIndex `PGVectorStore` with:
+Or run self-hosted Langfuse from the workspace:
 
-- `hybrid_search=True`
-- English text search
-- HNSW cosine index settings
-- Postgres/pgvector storage behind Docker Compose
-
-## Evaluation
-
-`data/eval_sets/sample_qa.jsonl` contains 50+ cases. Each case has:
-
-- `question`
-- `expected_source`
-- `expected_answer`
-
-Offline scoring reports:
-
-- `context_precision_proxy`: expected source appears in citations
-- `answer_accuracy_proxy`: deterministic answer/reference token overlap
-
-Optional Ragas dependencies can be enabled with `include_ragas=true`. The offline harness reports deterministic proxy metrics using Ragas-compatible names; full LLM-judge Ragas scoring should only be enabled once evaluator model credentials are configured.
-
-Live Ragas with an OpenAI-compatible proxy:
-
-```powershell
-$env:OPENAI_BASE_URL="http://localhost:4141/v1"
-$env:OPENAI_API_KEY="copilot-proxy"
-$env:OPENAI_EVAL_MODEL="gpt-4.1"
-$env:RAGAS_LIVE="1"
-$env:RAGAS_MAX_CASES="3"
-python -m pip install -e ".[eval,openai]"
-```
-
-The harness still runs the full 50+ QA dataset; `RAGAS_MAX_CASES` controls how many cases use the slower LLM-judge metrics.
-
-## Observability
-
-Every query records local trace events:
-
-- `query.received`
-- `retrieval.hybrid`
-- `retrieval.reranked`
-- `generation.completed`
-
-Set Langfuse credentials to forward query observations and scoring events:
-
-```powershell
-$env:LANGFUSE_PUBLIC_KEY="pk-lf-..."
-$env:LANGFUSE_SECRET_KEY="sk-lf-..."
-$env:LANGFUSE_HOST="https://cloud.langfuse.com"
-python -m pip install -e ".[observability]"
-```
-
-Without credentials, tracing remains active locally and does not fail requests.
-
-Self-hosted Langfuse is available from the workspace root:
-
-```powershell
-cd C:\Users\Harsh\Desktop\Projects
+```bash
 docker compose -f docker-compose.langfuse.yml up -d
-$env:LANGFUSE_PUBLIC_KEY="pk-lf-portfolio-demo"
-$env:LANGFUSE_SECRET_KEY="sk-lf-portfolio-demo"
-$env:LANGFUSE_BASE_URL="http://localhost:3000"
-$env:LANGFUSE_HOST="http://localhost:3000"
+export LANGFUSE_PUBLIC_KEY=pk-lf-portfolio-demo
+export LANGFUSE_SECRET_KEY=sk-lf-portfolio-demo
+export LANGFUSE_HOST=http://localhost:3000
 ```
 
-The query path records prompt inputs, retrieved chunks/scores, generated answers, observations, and Langfuse scores.
+Each query records `query.received` → `retrieval.hybrid` → `retrieval.reranked` → `generation.completed`, with chunk scores and token counts at every step.
+
+## Tech Stack
+
+| Layer | Technology |
+|-------|-----------|
+| Backend | Python 3.11 · FastAPI · Uvicorn |
+| Retrieval | Hand-rolled BM25 · pgvector (HNSW + GIN) · LlamaIndex `PGVectorStore` |
+| Reranking | Token-overlap cross-encoder |
+| Evaluation | Deterministic offline proxies · optional Ragas LLM-judge |
+| Observability | Local `TraceRecorder` · Langfuse (optional) |
+| Frontend | React 18 · Vite · TanStack Query · Recharts · Tailwind CSS |
+| Testing | Pytest · Playwright E2E |
+| Containers | Docker Compose (Postgres + pgvector · Langfuse) |
 
 ## Testing
 
-```powershell
+```bash
+# Offline unit + integration suite
 python -m pytest
+
+# pgvector integration (requires Docker Postgres)
+PGVECTOR_URL=postgresql://rag:password@localhost:5433/rag_platform \
+RAG_VECTOR_BACKEND=pgvector python -m pytest tests/test_pgvector_integration.py
+
+# Frontend E2E
+cd frontend && npm run build && npm run test:e2e
 ```
 
-The default suite verifies chunking, metadata preservation, deterministic embeddings, retrieval ranking, reranking, sourced answer shape, eval report generation, API validation, and Langfuse no-op behavior.
+## License
 
-With Docker running:
-
-```powershell
-$env:RAG_POSTGRES_DB="rag_platform"
-$env:RAG_POSTGRES_USER="rag"
-$env:RAG_POSTGRES_PASSWORD="<your-local-password>"
-$env:PGVECTOR_URL="postgresql://$($env:RAG_POSTGRES_USER):$($env:RAG_POSTGRES_PASSWORD)@localhost:5433/$($env:RAG_POSTGRES_DB)"
-python -m pytest tests/test_pgvector_integration.py
-```
-
-That integration test proves ingestion, persisted pgvector embeddings, hybrid SQL retrieval, FastAPI ingestion/query endpoints, citations, and trace events against the Docker Postgres instance.
-
-Live transcript-aligned stack:
-
-```powershell
-$env:RUN_LIVE_STACK="1"
-$env:OPENAI_BASE_URL="http://localhost:4141/v1"
-$env:OPENAI_API_KEY="copilot-proxy"
-$env:OPENAI_RAG_MODEL="gpt-4.1"
-$env:OPENAI_EVAL_MODEL="gpt-4.1"
-$env:OPENAI_EMBEDDING_MODEL="text-embedding-3-small"
-$env:OPENAI_EMBEDDING_DIMENSIONS="1536"
-$env:PGVECTOR_URL="postgresql://$($env:RAG_POSTGRES_USER):$($env:RAG_POSTGRES_PASSWORD)@localhost:5433/$($env:RAG_POSTGRES_DB)"
-$env:LANGFUSE_PUBLIC_KEY="pk-lf-portfolio-demo"
-$env:LANGFUSE_SECRET_KEY="sk-lf-portfolio-demo"
-$env:LANGFUSE_BASE_URL="http://localhost:3000"
-$env:LANGFUSE_HOST="http://localhost:3000"
-python -m pytest tests/test_live_rag_stack.py
-python -m pytest tests/test_live_cross_encoder_reranker.py
-```
-
-Set `RAG_RERANKER=openai_cross_encoder` to run the pairwise OpenAI-compatible cross-encoder reranker. The default remains the faster token-overlap reranker for offline tests.
-
-## Troubleshooting
-
-| Symptom | Fix |
-| --- | --- |
-| `PDF ingestion requires optional dependency 'pypdf'` | Install `python -m pip install -e ".[pdf]"` or convert the document to Markdown/text |
-| Query returns weak context | Ingest relevant documents first and increase `top_k` |
-| pgvector imports fail | Install `python -m pip install -e ".[pgvector]"` |
-| Langfuse not receiving traces | Confirm `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY`, and host settings |
-| Ragas unavailable | Install `python -m pip install -e ".[eval]"` and configure an evaluator model |
-
-## Resume Claim Mapping
-
-- Built a RAG backend: `src/rag_eval_platform/api.py`, `service.py`, `chunking.py`, `store.py`, plus the ContextCheck Lab workbench
-- Added hybrid search and reranking: `InMemoryHybridStore`, `PgVectorSqlStore`, optional `LlamaIndexPgVectorStore`, rerankers, and the UI score inspector
-- Wrote eval harness with 50+ QA pairs: `evaluation.py`, `data/eval_sets/sample_qa.jsonl`, and the UI Eval Center
-- Logged prompts, chunks, outputs, and traces: `tracing.py`, `/query` trace response, and the UI Trace Drawer
+MIT
