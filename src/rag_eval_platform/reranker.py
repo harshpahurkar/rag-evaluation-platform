@@ -9,14 +9,17 @@ from .models import RetrievalResult
 
 class TokenOverlapReranker:
     def rerank(self, question: str, results: list[RetrievalResult]) -> list[RetrievalResult]:
+        if len(results) < 2:
+            return results
         query_terms = set(tokenize(question))
         if not query_terms:
             return results
         for result in results:
             chunk_terms = set(tokenize(result.chunk.text))
             overlap = len(query_terms & chunk_terms) / len(query_terms)
+            hybrid = min(1.0, max(0.0, result.hybrid_score))
             source_bonus = 0.05 if any(term in result.chunk.source.lower() for term in query_terms) else 0.0
-            result.rerank_score = _clamp_score((0.7 * result.hybrid_score) + (0.3 * overlap) + source_bonus)
+            result.rerank_score = _clamp_score((0.7 * hybrid) + (0.3 * overlap) + source_bonus)
         return sorted(results, key=lambda item: item.rerank_score, reverse=True)
 
 
@@ -86,8 +89,10 @@ class OpenAICrossEncoderReranker:
                 model_score = scores.get(result.chunk.chunk_id, 0.0)
                 result.rerank_score = _clamp_score((0.8 * model_score) + (0.2 * result.hybrid_score))
             return sorted(results, key=lambda item: item.rerank_score, reverse=True)
-        except Exception:
-            self.last_scores = [{"error": "cross_encoder_failed_fallback_used"}]
+        except Exception as exc:
+            import logging
+            logging.getLogger(__name__).warning("OpenAI cross-encoder reranker failed, using token-overlap fallback: %s", exc)
+            self.last_scores = [{"error": "cross_encoder_failed_fallback_used", "detail": str(exc)}]
             return self.fallback.rerank(question, results)
 
 
