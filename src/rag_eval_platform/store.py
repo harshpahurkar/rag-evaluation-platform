@@ -3,6 +3,8 @@ from __future__ import annotations
 import math
 import re
 from collections import Counter
+from contextlib import contextmanager
+from typing import Iterator
 from typing import Protocol
 
 from .embeddings import EmbeddingModel, cosine_similarity, tokenize
@@ -57,7 +59,7 @@ class InMemoryHybridStore:
                     hybrid_score=round(hybrid_score, 6),
                 )
             )
-        return sorted(results, key=lambda item: item.hybrid_score, reverse=True)[:top_k]
+        return sorted(results, key=lambda item: item.hybrid_score, reverse=True)[:min(top_k, 20)]
 
     def _rebuild_doc_freq(self) -> None:
         self._doc_freq.clear()
@@ -98,13 +100,15 @@ class PgVectorSqlStore:
         table_name: str = "rag_chunks",
         embed_dim: int | None = None,
         lexical_weight: float = 0.45,
+        pool_min_size: int = 1,
+        pool_max_size: int = 4,
     ) -> None:
         if not self._TABLE_RE.fullmatch(table_name):
             raise ValueError("PGVector table name must be a simple SQL identifier.")
         try:
-            import psycopg2  # type: ignore
             from psycopg2 import sql  # type: ignore
             from psycopg2.extras import Json, RealDictCursor  # type: ignore
+            from psycopg2.pool import ThreadedConnectionPool  # type: ignore
         except ImportError as exc:
             raise RuntimeError("Install the 'pgvector' extra to use the SQL pgvector backend.") from exc
 
@@ -115,7 +119,10 @@ class PgVectorSqlStore:
         self._sql = sql
         self._json = Json
         self._dict_cursor = RealDictCursor
-        self._conn = psycopg2.connect(connection_string)
+        self._validate_embedder_dimensions()
+        min_size = max(1, pool_min_size)
+        max_size = max(min_size, pool_max_size)
+        self._pool = ThreadedConnectionPool(minconn=min_size, maxconn=max_size, dsn=connection_string)
         self._ensure_schema()
 
     def add_chunks(self, chunks: list[DocumentChunk]) -> None:
@@ -129,26 +136,27 @@ class PgVectorSqlStore:
             ON CONFLICT (chunk_id) DO NOTHING
             """
         ).format(table=self._table_identifier())
-        with self._conn:
-            with self._conn.cursor() as cursor:
-                for chunk in chunks:
-                    if not chunk.embedding or len(chunk.embedding) != self.embed_dim:
-                        chunk.embedding = self.embedder.embed(chunk.text)
-                    cursor.execute(
-                        insert_query,
-                        (
-                            chunk.chunk_id,
-                            chunk.document_id,
-                            chunk.source,
-                            chunk.index,
-                            chunk.text,
-                            self._json(chunk.metadata),
-                            self._vector_literal(chunk.embedding),
-                        ),
-                    )
+        with self._connection() as conn:
+            with conn:
+                with conn.cursor() as cursor:
+                    for chunk in chunks:
+                        if not chunk.embedding or len(chunk.embedding) != self.embed_dim:
+                            chunk.embedding = self._embed(chunk.text)
+                        cursor.execute(
+                            insert_query,
+                            (
+                                chunk.chunk_id,
+                                chunk.document_id,
+                                chunk.source,
+                                chunk.index,
+                                chunk.text,
+                                self._json(chunk.metadata),
+                                self._vector_literal(chunk.embedding),
+                            ),
+                        )
 
     def search(self, question: str, *, top_k: int = 5) -> list[RetrievalResult]:
-        query_embedding = self.embedder.embed(question)
+        query_embedding = self._embed(question)
         search_query = self._sql.SQL(
             """
             WITH query AS (
@@ -181,18 +189,19 @@ class PgVectorSqlStore:
             LIMIT %s
             """
         ).format(table=self._table_identifier())
-        with self._conn.cursor(cursor_factory=self._dict_cursor) as cursor:
-            cursor.execute(
-                search_query,
-                (
-                    self._vector_literal(query_embedding),
-                    question,
-                    self.lexical_weight,
-                    self.lexical_weight,
-                    top_k,
-                ),
-            )
-            rows = cursor.fetchall()
+        with self._connection() as conn:
+            with conn.cursor(cursor_factory=self._dict_cursor) as cursor:
+                cursor.execute(
+                    search_query,
+                    (
+                        self._vector_literal(query_embedding),
+                        question,
+                        self.lexical_weight,
+                        self.lexical_weight,
+                        top_k,
+                    ),
+                )
+                rows = cursor.fetchall()
 
         results: list[RetrievalResult] = []
         for row in rows:
@@ -217,48 +226,99 @@ class PgVectorSqlStore:
 
     def count(self) -> int:
         count_query = self._sql.SQL("SELECT COUNT(*) FROM {table}").format(table=self._table_identifier())
-        with self._conn.cursor() as cursor:
-            cursor.execute(count_query)
-            return int(cursor.fetchone()[0])
+        with self._connection() as conn:
+            with conn.cursor() as cursor:
+                cursor.execute(count_query)
+                return int(cursor.fetchone()[0])
 
     def _ensure_schema(self) -> None:
         table = self._table_identifier()
         dim = self._sql.SQL(str(self.embed_dim))
         vector_index = self._sql.Identifier(f"{self.table_name}_embedding_hnsw_idx")
         text_index = self._sql.Identifier(f"{self.table_name}_search_vector_idx")
-        with self._conn:
-            with self._conn.cursor() as cursor:
-                cursor.execute("CREATE EXTENSION IF NOT EXISTS vector")
-                cursor.execute(
-                    self._sql.SQL(
-                        """
-                        CREATE TABLE IF NOT EXISTS {table} (
-                            chunk_id TEXT PRIMARY KEY,
-                            document_id TEXT NOT NULL,
-                            source TEXT NOT NULL,
-                            chunk_index INTEGER NOT NULL,
-                            text TEXT NOT NULL,
-                            metadata JSONB NOT NULL DEFAULT '{{}}'::jsonb,
-                            embedding vector({dim}) NOT NULL,
-                            search_vector tsvector GENERATED ALWAYS AS (to_tsvector('english', text)) STORED
-                        )
-                        """
-                    ).format(table=table, dim=dim)
-                )
-                cursor.execute(
-                    self._sql.SQL(
-                        "CREATE INDEX IF NOT EXISTS {index} ON {table} USING hnsw (embedding vector_cosine_ops)"
-                    ).format(index=vector_index, table=table)
-                )
-                cursor.execute(
-                    self._sql.SQL("CREATE INDEX IF NOT EXISTS {index} ON {table} USING gin (search_vector)").format(
-                        index=text_index,
-                        table=table,
+        with self._connection() as conn:
+            with conn:
+                with conn.cursor() as cursor:
+                    cursor.execute("CREATE EXTENSION IF NOT EXISTS vector")
+                    cursor.execute(
+                        self._sql.SQL(
+                            """
+                            CREATE TABLE IF NOT EXISTS {table} (
+                                chunk_id TEXT PRIMARY KEY,
+                                document_id TEXT NOT NULL,
+                                source TEXT NOT NULL,
+                                chunk_index INTEGER NOT NULL,
+                                text TEXT NOT NULL,
+                                metadata JSONB NOT NULL DEFAULT '{{}}'::jsonb,
+                                embedding vector({dim}) NOT NULL,
+                                search_vector tsvector GENERATED ALWAYS AS (to_tsvector('english', text)) STORED
+                            )
+                            """
+                        ).format(table=table, dim=dim)
                     )
-                )
+                    cursor.execute(
+                        self._sql.SQL(
+                            "CREATE INDEX IF NOT EXISTS {index} ON {table} USING hnsw (embedding vector_cosine_ops)"
+                        ).format(index=vector_index, table=table)
+                    )
+                    cursor.execute(
+                        self._sql.SQL("CREATE INDEX IF NOT EXISTS {index} ON {table} USING gin (search_vector)").format(
+                            index=text_index,
+                            table=table,
+                        )
+                    )
+                    self._assert_existing_embedding_dimension(cursor)
+
+    @contextmanager
+    def _connection(self) -> Iterator[object]:
+        conn = self._pool.getconn()
+        try:
+            yield conn
+        finally:
+            self._pool.putconn(conn)
+
+    def close(self) -> None:
+        self._pool.closeall()
 
     def _table_identifier(self):
         return self._sql.Identifier(self.table_name)
+
+    def _validate_embedder_dimensions(self) -> None:
+        self._assert_dimension(self._embed("pgvector dimension probe"), self.embed_dim, "embedder")
+
+    def _embed(self, text: str) -> list[float]:
+        values = self.embedder.embed(text)
+        self._assert_dimension(values, self.embed_dim, "embedding")
+        return values
+
+    def _assert_existing_embedding_dimension(self, cursor) -> None:
+        cursor.execute(
+            """
+            SELECT format_type(att.atttypid, att.atttypmod) AS embedding_type
+            FROM pg_attribute AS att
+            WHERE att.attrelid = to_regclass(%s)
+              AND att.attname = 'embedding'
+              AND NOT att.attisdropped
+            """,
+            (self.table_name,),
+        )
+        row = cursor.fetchone()
+        embedding_type = str(row[0]) if row else ""
+        match = re.fullmatch(r"vector\((\d+)\)", embedding_type)
+        if match and int(match.group(1)) != self.embed_dim:
+            raise RuntimeError(
+                f"Existing pgvector table '{self.table_name}' uses embedding dimension {match.group(1)}, "
+                f"but PGVECTOR_EMBED_DIM/embedder is configured for {self.embed_dim}. "
+                "Use a matching PGVECTOR_EMBED_DIM or a new PGVECTOR_TABLE."
+            )
+
+    @staticmethod
+    def _assert_dimension(values: list[float], expected: int, label: str) -> None:
+        if len(values) != expected:
+            raise RuntimeError(
+                f"pgvector {label} dimension mismatch: got {len(values)} values, expected {expected}. "
+                "Check PGVECTOR_EMBED_DIM against the active embedding provider."
+            )
 
     @staticmethod
     def _vector_literal(values: list[float]) -> str:
