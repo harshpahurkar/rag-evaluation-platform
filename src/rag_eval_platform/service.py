@@ -58,12 +58,21 @@ class RagService:
                 embedder=self.embedder,
                 table_name=os.getenv("PGVECTOR_TABLE", "rag_chunks"),
                 embed_dim=int(os.getenv("PGVECTOR_EMBED_DIM", str(getattr(self.embedder, "dimensions", 1536)))),
+                pool_min_size=int(os.getenv("PGVECTOR_POOL_MIN_SIZE", "1")),
+                pool_max_size=int(os.getenv("PGVECTOR_POOL_MAX_SIZE", "4")),
             )
         return InMemoryHybridStore(self.embedder)
+
+    _MAX_INLINE_BYTES = int(os.getenv("RAG_MAX_INLINE_BYTES", str(1024 * 1024)))  # 1 MB default
 
     def ingest(self, *, paths: list[str], texts: list[str], metadata: dict | None = None) -> IngestResponse:
         chunks = load_and_chunk_paths(paths, metadata=metadata)
         for index, text in enumerate(texts):
+            if len(text.encode()) > self._MAX_INLINE_BYTES:
+                raise ValueError(
+                    f"Inline text at index {index} exceeds the {self._MAX_INLINE_BYTES}-byte limit "
+                    f"({len(text.encode())} bytes). Set RAG_MAX_INLINE_BYTES to raise the limit."
+                )
             inline_id = self._inline_counter + index
             chunks.extend(
                 chunk_text(
