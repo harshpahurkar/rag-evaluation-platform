@@ -174,9 +174,54 @@ label,
   gap: 18px;
 }
 
+.boundary-shell {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  place-items: center;
+  padding: 24px;
+}
+
+.error-boundary,
+.runtime-failure {
+  border: 1px solid rgba(251, 113, 133, 0.42);
+  background: rgba(127, 29, 29, 0.24);
+  border-radius: 8px;
+  color: #fecdd3;
+}
+
+.error-boundary {
+  width: min(640px, 100%);
+  padding: 22px;
+  display: grid;
+  gap: 14px;
+}
+
+.error-boundary h1,
+.error-boundary p {
+  margin: 0;
+}
+
+.runtime-failure {
+  padding: 14px 16px;
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+}
+
+.runtime-failure div {
+  display: grid;
+  gap: 4px;
+}
+
+.runtime-failure span {
+  color: #fda4af;
+  overflow-wrap: anywhere;
+}
+
 .topbar,
 .section-heading,
 .metric-grid,
+.debug-console,
 .two-column,
 .ask-form,
 .answer-grid,
@@ -229,6 +274,94 @@ label,
 
 .metric-grid {
   grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+.debug-console {
+  grid-template-columns: minmax(360px, 0.82fr) minmax(0, 1.18fr);
+  align-items: start;
+}
+
+.primary-workflow,
+.answer-inspector {
+  min-height: 100%;
+}
+
+.index-state,
+.diagnosis-panel,
+.trace-summary {
+  border: 1px solid var(--line);
+  background: rgba(2, 6, 23, 0.42);
+  border-radius: 8px;
+}
+
+.index-state {
+  margin-top: 16px;
+  padding: 14px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 12px;
+  align-items: center;
+}
+
+.index-state strong,
+.diagnosis-panel h3,
+.trace-summary strong {
+  display: block;
+  margin: 4px 0;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+.index-state p,
+.diagnosis-panel p,
+.trace-summary span {
+  margin: 0;
+  color: var(--muted);
+  line-height: 1.5;
+}
+
+.diagnosis-panel {
+  margin-top: 16px;
+  padding: 16px;
+}
+
+.diagnosis-panel h3 {
+  font-size: 20px;
+}
+
+.action-chip-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.action-chip-row span {
+  border: 1px solid rgba(45, 212, 191, 0.32);
+  background: rgba(45, 212, 191, 0.08);
+  color: #ccfbf1;
+  border-radius: 999px;
+  padding: 5px 9px;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.inline-hint {
+  margin-top: 12px;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.answer-inspector .answer-grid {
+  grid-template-columns: 1fr;
+}
+
+.empty-state.compact {
+  padding: 18px;
+}
+
+.compact-metrics {
+  margin-top: 0;
 }
 
 .metric-card,
@@ -556,6 +689,11 @@ th {
   margin-top: 16px;
 }
 
+.trace-summary {
+  margin-top: 16px;
+  padding: 14px 16px;
+}
+
 .json-panel pre {
   max-height: 260px;
   overflow: auto;
@@ -569,6 +707,37 @@ th {
 .eval-grid {
   margin-top: 16px;
   grid-template-columns: 1fr 1fr;
+}
+
+.miss-list {
+  grid-column: 1 / -1;
+  border: 1px solid var(--line);
+  background: rgba(2, 6, 23, 0.42);
+  border-radius: 8px;
+  padding: 16px;
+}
+
+.miss-list article {
+  display: grid;
+  gap: 4px;
+  padding: 12px 0;
+  border-top: 1px solid var(--line);
+}
+
+.miss-list article:first-of-type {
+  margin-top: 10px;
+}
+
+.miss-list strong {
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+.miss-list span,
+.miss-list p {
+  margin: 0;
+  color: var(--muted);
+  line-height: 1.5;
 }
 
 .metric-row {
@@ -683,6 +852,7 @@ th {
   }
 
   .metric-grid,
+  .debug-console,
   .two-column,
   .answer-grid,
   .eval-grid,

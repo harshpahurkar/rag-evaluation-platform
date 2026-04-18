@@ -1,5 +1,6 @@
 import {
   Activity,
+  AlertTriangle,
   Beaker,
   BrainCircuit,
   Database,
@@ -14,10 +15,10 @@ import {
   Sparkles,
   X
 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { Component, type ErrorInfo, type ReactNode, useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
-import { api, EvalRun, IngestResponse, QueryResponse, TraceEvent } from "./api";
+import { api, EvalRun, Health, IngestResponse, QueryResponse, TraceEvent } from "./api";
 
 const nav = [
   { id: "workbench", label: "Add docs", icon: Database },
@@ -45,6 +46,11 @@ function scoreClass(value: number) {
   if (value >= 0.7) return "score-cell score-high";
   if (value < 0.3) return "score-cell score-low";
   return "score-cell score-mid";
+}
+
+function errorMessage(error: unknown) {
+  if (!error) return "";
+  return error instanceof Error ? error.message : String(error);
 }
 
 function useActiveSection(ids: string[]) {
@@ -91,6 +97,60 @@ function retrievalRows(result?: QueryResponse) {
   });
 }
 
+function retrievalDiagnosis(rows: ReturnType<typeof retrievalRows>) {
+  if (!rows.length) {
+    return {
+      title: "No retrieval run yet",
+      body: "Ask a question after indexing docs. The inspector will call out whether retrieval, reranking, or answer grounding is most suspicious.",
+      actions: ["Index docs first", "Ask the question that failed in the product"]
+    };
+  }
+  const top = rows[0];
+  const second = rows[1];
+  const rerankTop = [...rows].sort((left, right) => right.rerank_score - left.rerank_score)[0];
+  const hybridGap = second ? top.hybrid_score - second.hybrid_score : top.hybrid_score;
+  if (rerankTop && rerankTop.chunk_id !== top.chunk_id && rerankTop.rerank_score > top.rerank_score + 0.1) {
+    return {
+      title: "Reranker disagrees with hybrid search",
+      body: `${sourceFile(rerankTop.source)} looks stronger after reranking than the original hybrid winner.`,
+      actions: ["Compare the top two chunks", "Inspect the reranker payload", "Tune reranker prompt or candidate count"]
+    };
+  }
+  if (top.rerank_score > 0 && top.rerank_score < 0.3) {
+    return {
+      title: "Weak rerank confidence",
+      body: "The winning chunk did not strongly match the question after reranking.",
+      actions: ["Check whether the right source was retrieved", "Try a larger Top K", "Review chunk boundaries"]
+    };
+  }
+  if (top.lexical_score > top.vector_score + 0.2) {
+    return {
+      title: "Exact terms are carrying the answer",
+      body: "Lexical matching beat semantic similarity for the winning chunk.",
+      actions: ["Check for keyword traps", "Inspect nearby chunks", "Add synonyms or improve embeddings"]
+    };
+  }
+  if (top.vector_score > top.lexical_score + 0.2) {
+    return {
+      title: "Semantic match is carrying the answer",
+      body: "Vector similarity found the chunk even though exact term overlap was weaker.",
+      actions: ["Verify the citation text is actually grounded", "Keep BM25 weight if exact terms matter", "Run eval before changing weights"]
+    };
+  }
+  if (hybridGap < 0.08 && rows.length > 1) {
+    return {
+      title: "Winner is fragile",
+      body: "The top chunk barely beat the next candidate, so small weighting changes could flip the answer.",
+      actions: ["Compare top candidates", "Inspect expected source rank", "Run the QA eval before shipping changes"]
+    };
+  }
+  return {
+    title: "Retrieval path looks coherent",
+    body: "Hybrid and rerank scores point to the same winner. If the answer is wrong, generation or source quality is the next suspect.",
+    actions: ["Read the citation text", "Open the trace drawer", "Run the QA eval"]
+  };
+}
+
 function StatCard({
   label,
   value,
@@ -129,6 +189,48 @@ function SkeletonCard() {
   );
 }
 
+function IndexState({
+  health,
+  chunkCount,
+  disabled,
+  onIngest
+}: {
+  health?: Health;
+  chunkCount: number;
+  disabled: boolean;
+  onIngest: () => void;
+}) {
+  return (
+    <section className="index-state">
+      <div>
+        <span className="eyebrow">Indexed corpus</span>
+        <strong>{chunkCount > 0 ? `${chunkCount} chunks ready` : "No chunks indexed"}</strong>
+        <p>{health?.store ?? "Waiting for backend"} · {health?.offline_default ? "offline memory" : "configured backend"}</p>
+      </div>
+      <button className="secondary" onClick={onIngest} disabled={disabled}>
+        {disabled ? <Loader2 className="spin" size={16} /> : <Database size={16} />}
+        Load sample docs
+      </button>
+    </section>
+  );
+}
+
+function DiagnosisPanel({ rows }: { rows: ReturnType<typeof retrievalRows> }) {
+  const diagnosis = retrievalDiagnosis(rows);
+  return (
+    <section className="diagnosis-panel">
+      <span className="eyebrow">Next action</span>
+      <h3>{diagnosis.title}</h3>
+      <p>{diagnosis.body}</p>
+      <div className="action-chip-row">
+        {diagnosis.actions.map((action) => (
+          <span key={action}>{action}</span>
+        ))}
+      </div>
+    </section>
+  );
+}
+
 function JsonPanel({ title, value }: { title: string; value: unknown }) {
   return (
     <section className="json-panel">
@@ -138,7 +240,45 @@ function JsonPanel({ title, value }: { title: string; value: unknown }) {
   );
 }
 
+class ErrorBoundary extends Component<{ children: ReactNode }, { error: Error | null }> {
+  state: { error: Error | null } = { error: null };
+
+  static getDerivedStateFromError(error: Error) {
+    return { error };
+  }
+
+  componentDidCatch(error: Error, info: ErrorInfo) {
+    console.error("ContextCheck render failure", error, info.componentStack);
+  }
+
+  render() {
+    if (this.state.error) {
+      return (
+        <main className="app-shell boundary-shell">
+          <section className="error-boundary">
+            <span className="eyebrow">Runtime failure</span>
+            <h1>ContextCheck could not render this view.</h1>
+            <p>{this.state.error.message}</p>
+            <button className="primary" onClick={() => window.location.reload()}>
+              Reload app
+            </button>
+          </section>
+        </main>
+      );
+    }
+    return this.props.children;
+  }
+}
+
 export default function App() {
+  return (
+    <ErrorBoundary>
+      <AppContent />
+    </ErrorBoundary>
+  );
+}
+
+function AppContent() {
   const queryClient = useQueryClient();
   const [traceDrawerOpen, setTraceDrawerOpen] = useState(false);
   const [guideVisible, setGuideVisible] = useState(() => localStorage.getItem("contextcheck:start-guide") !== "hidden");
@@ -171,6 +311,7 @@ export default function App() {
   const rows = retrievalRows(ask.data);
   const chunkCount = health.data?.chunks ?? 0;
   const firstLoad = health.isPending && !health.data && !ask.data && !evalRun.data;
+  const backendError = errorMessage(health.error);
   const hitCount = evalRun.data?.cases.filter((item) => item.context_hit).length ?? 0;
   const evalChart = evalRun.data
     ? [
@@ -214,59 +355,73 @@ export default function App() {
           </div>
           <div className="status-pill" data-testid="backend-status">
             <span className={health.data?.status === "ok" ? "dot ok" : "dot"} />
-            {health.data?.store ?? "Connecting"}
+            {backendError ? "Backend offline" : health.data?.store ?? "Connecting"}
           </div>
         </header>
 
-        {guideVisible && chunkCount === 0 && (
-          <section className="start-guide">
+        {backendError && (
+          <section className="runtime-failure" role="alert">
+            <AlertTriangle size={18} />
             <div>
-              <span className="eyebrow">Start here</span>
-              <h2>Debug one answer end to end</h2>
-              <p>Ingest the sample docs, ask a question, then use the score table to see why the winning chunk beat the others.</p>
+              <strong>Backend request failed.</strong>
+              <span>{backendError}</span>
             </div>
-            <button className="primary" onClick={() => ingestSample.mutate()} disabled={ingestSample.isPending}>
-              {ingestSample.isPending ? <Loader2 className="spin" size={16} /> : <Database size={16} />}
-              Ingest sample docs
-            </button>
-            <button className="icon-button" aria-label="Dismiss start guide" onClick={dismissGuide}>
-              <X size={17} />
-            </button>
           </section>
         )}
 
-        <section className="metric-grid">
-          {firstLoad ? (
-            Array.from({ length: 4 }).map((_, index) => <SkeletonCard key={index} />)
-          ) : (
-            <>
-              <StatCard
-                icon={Database}
-                label="Indexed chunks"
-                value={chunkCount > 0 ? String(chunkCount) : "--"}
-                detail={chunkCount > 0 ? `${chunkCount} chunks ready. Ask a question next.` : "Ingest documents to populate."}
-              />
-              <StatCard
-                icon={SearchCheck}
-                label="Retrieval rows"
-                value={rows.length > 0 ? String(rows.length) : "--"}
-                detail={rows.length > 0 ? "Score table explains the ranking." : "Ask a question to compare chunks."}
-              />
-              <StatCard
-                icon={Gauge}
-                label="Eval cases"
-                value={evalRun.data ? String(evalRun.data.total_cases) : "--"}
-                detail={evalRun.data ? "QA report written to disk." : "Run QA eval after retrieval works."}
-              />
-              <StatCard
-                icon={Sparkles}
-                label="Trace events"
-                value={ask.data?.traces.length ? String(ask.data.traces.length) : "--"}
-                detail={ask.data?.traces.length ? "Prompt, chunks, answer, Langfuse." : "Ask a question to record traces."}
-              />
-            </>
-          )}
+        <section className="debug-console" id="ask">
+          <section className="card panel primary-workflow">
+            <div className="section-heading">
+              <div>
+                <span className="eyebrow">Debug first</span>
+                <h2>Ask indexed docs</h2>
+              </div>
+            </div>
+            <IndexState
+              health={health.data}
+              chunkCount={chunkCount}
+              disabled={ingestSample.isPending}
+              onIngest={() => {
+                dismissGuide();
+                ingestSample.mutate();
+              }}
+            />
+            <AskForm disabled={ask.isPending || chunkCount === 0} onAsk={(question, topK) => ask.mutate({ question, topK })} />
+            {chunkCount === 0 && <div className="inline-hint">Load sample docs before asking. Empty-corpus queries are blocked by the backend.</div>}
+            {ask.isPending && <div className="loading-row"><Loader2 className="spin" size={18} /> Retrieving chunks and building a sourced answer...</div>}
+            {ask.error && <div className="alert error">{ask.error.message}</div>}
+          </section>
+
+          <section className="card panel answer-inspector">
+            <div className="section-heading">
+              <div>
+                <span className="eyebrow">Answer inspector</span>
+                <h2>What failed?</h2>
+              </div>
+              <button className="secondary" aria-label="Open trace drawer" onClick={() => setTraceDrawerOpen(true)} disabled={!ask.data?.traces.length}>
+                <PanelRightOpen size={16} />
+                Trace
+              </button>
+            </div>
+            <DiagnosisPanel rows={rows} />
+            {ask.data ? <AnswerResult result={ask.data} /> : <div className="empty-state compact">The answer, citations, and fix hints appear here after one question.</div>}
+          </section>
         </section>
+
+        {(ask.data || evalRun.data || firstLoad) && (
+          <section className="metric-grid compact-metrics">
+            {firstLoad ? (
+              Array.from({ length: 4 }).map((_, index) => <SkeletonCard key={index} />)
+            ) : (
+              <>
+                <StatCard icon={SearchCheck} label="Retrieved rows" value={rows.length > 0 ? String(rows.length) : "--"} detail="Candidates considered for this answer." />
+                <StatCard icon={Gauge} label="Eval cases" value={evalRun.data ? String(evalRun.data.total_cases) : "--"} detail={evalRun.data ? "Worst misses are listed below." : "Run eval when the answer path looks suspicious."} />
+                <StatCard icon={Sparkles} label="Trace events" value={ask.data?.traces.length ? String(ask.data.traces.length) : "--"} detail="Open only when you need raw payloads." />
+                <StatCard icon={Database} label="Indexed chunks" value={chunkCount > 0 ? String(chunkCount) : "--"} detail="Current corpus size." />
+              </>
+            )}
+          </section>
+        )}
 
         <section className="two-column" id="workbench">
           <section className="card panel">
@@ -308,19 +463,6 @@ export default function App() {
               <strong>{health.data?.chunks ?? 0}</strong>
             </div>
           </section>
-        </section>
-
-        <section className="card panel" id="ask">
-          <div className="section-heading">
-            <div>
-              <span className="eyebrow">Ask</span>
-              <h2>Sourced answer console</h2>
-            </div>
-          </div>
-          <AskForm disabled={ask.isPending} onAsk={(question, topK) => ask.mutate({ question, topK })} />
-          {ask.isPending && <div className="loading-row"><Loader2 className="spin" size={18} /> Finding candidate chunks, reranking them, and building a sourced answer...</div>}
-          {ask.error && <div className="alert error">{ask.error.message}</div>}
-          {ask.data && <AnswerResult result={ask.data} />}
         </section>
 
         <section className="card panel" id="scores">
@@ -384,22 +526,19 @@ export default function App() {
         <section className="card panel" id="traces">
           <div className="section-heading">
             <div>
-              <span className="eyebrow">Pipeline trace</span>
-              <h2>What happened between question and answer</h2>
+              <span className="eyebrow">Raw trace</span>
+              <h2>Only open when diagnosis is not enough</h2>
             </div>
             <button className="secondary" aria-label="Open trace drawer" onClick={() => setTraceDrawerOpen(true)}>
               <PanelRightOpen size={16} />
               Open trace drawer
             </button>
           </div>
-          <div className="trace-grid" data-testid="trace-grid">
-            {(ask.data?.traces ?? []).map((trace) => (
-              <JsonPanel key={`${trace.name}-${trace.timestamp}`} title={trace.name} value={trace.payload} />
-            ))}
-            {!ask.data?.traces.length && <div className="empty-state">Ask a question first. This will show the prompt, retrieved chunks, reranker output, generated answer, and Langfuse status.</div>}
+          <div className="trace-summary" data-testid="trace-grid">
+            <strong>{ask.data?.traces.length ?? 0} trace events</strong>
+            <span>{ask.data?.traces.length ? "Payloads are available in the drawer." : "Ask a question first to record retrieval and generation events."}</span>
           </div>
         </section>
-        <footer className="portfolio-footer">Part of an AI ops portfolio built around one idea: you can&apos;t trust what you can&apos;t see.</footer>
       </section>
       <TraceDrawer open={traceDrawerOpen} traces={ask.data?.traces ?? []} onClose={() => setTraceDrawerOpen(false)} />
     </main>
@@ -551,6 +690,10 @@ function EvalSummary({ run, chartData }: { run: EvalRun; chartData: Array<{ name
   const precision = run.metrics.context_precision_proxy ?? (run.total_cases ? contextHits / run.total_cases : 0);
   const target = 0.7;
   const verdict = precision >= target ? "cleared" : "missed";
+  const worstMisses = run.cases
+    .filter((item) => !item.context_hit || item.answer_overlap < 0.35)
+    .sort((left, right) => (left.retrieval_score + left.answer_overlap) - (right.retrieval_score + right.answer_overlap))
+    .slice(0, 6);
 
   return (
     <section className="eval-grid">
@@ -581,6 +724,15 @@ function EvalSummary({ run, chartData }: { run: EvalRun; chartData: Array<{ name
         </ResponsiveContainer>
       </div>
       <JsonPanel title="Report paths" value={run.report_paths} />
+      <section className="miss-list">
+        <div className="panel-title">Worst misses first</div>
+        {worstMisses.length ? worstMisses.map((item) => (
+          <article key={`${item.question}-${item.expected_source}`}>
+            <strong>{item.question}</strong>
+            <span>Expected {item.expected_source} · retrieval {formatNumber(item.retrieval_score)} · answer {formatNumber(item.answer_overlap)}</span>
+          </article>
+        )) : <p>No obvious misses in this eval run.</p>}
+      </section>
     </section>
   );
 }
